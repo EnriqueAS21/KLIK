@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KLIK — Kido Learning with Intelligent Knowledge</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/ort.min.js"></script>
+  <style>
+    body { font-family: 'Segoe UI', system-ui, sans-serif; }
+    canvas { cursor: crosshair; touch-action: none; }
+    .bar-fill { transition: width 0.5s ease; }
+    .pulse { animation: pulse 2s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.5} }
+    .slide-in { animation: slideIn 0.3s ease; }
+    @keyframes slideIn { from{transform:translateY(-8px);opacity:0} to{transform:none;opacity:1} }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+
+  <!-- Header -->
+  <header class="bg-white border-b border-gray-200 px-6 py-4">
+    <div class="max-w-5xl mx-auto flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 bg-emerald-500 rounded-xl flex items-center justify-center text-white font-bold text-lg">K</div>
+        <div>
+          <h1 class="text-xl font-semibold text-gray-900">KLIK</h1>
+          <p class="text-xs text-gray-500">Kido Learning with Intelligent Knowledge</p>
+        </div>
+      </div>
+      <div id="model-status" class="flex items-center gap-2 text-sm text-amber-600 pulse">
+        <div class="w-2 h-2 bg-amber-400 rounded-full"></div>
+        Cargando red neuronal...
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-6 py-8">
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+      <!-- LEFT: Canvas -->
+      <div class="lg:col-span-2 space-y-4">
+
+        <!-- Exercise card -->
+        <div class="bg-white rounded-2xl border border-gray-200 p-5">
+          <p class="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">Ejercicio actual</p>
+          <div class="flex items-center gap-4">
+            <div class="w-20 h-20 bg-emerald-50 rounded-xl flex items-center justify-center">
+              <span id="target-display" class="text-5xl font-bold text-emerald-600">3</span>
+            </div>
+            <div>
+              <h2 class="text-lg font-semibold text-gray-800">Traza el número <span id="target-word" class="text-emerald-600">tres</span></h2>
+              <p class="text-sm text-gray-500 mt-1">Dibuja el número en el área de abajo con tu dedo o el ratón.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Canvas -->
+        <div class="bg-white rounded-2xl border border-gray-200 p-4">
+          <div class="flex items-center justify-between mb-3">
+            <p class="text-xs font-medium text-gray-400 uppercase tracking-wider">Área de dibujo</p>
+            <span class="text-xs text-gray-400">Dibuja aquí</span>
+          </div>
+          <div class="relative rounded-xl overflow-hidden border border-gray-100 bg-white" id="canvas-container">
+            <canvas id="draw-canvas" class="block w-full" style="height:240px"></canvas>
+            <div id="canvas-hint" class="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <p class="text-gray-300 text-lg">✏️ Dibuja el número aquí</p>
+            </div>
+          </div>
+        </div>
+
+
+        <!-- Buttons -->
+        <div class="flex gap-3">
+          <button id="btn-recognize" onclick="recognize()"
+            class="flex-1 bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white font-semibold py-3 px-6 rounded-xl transition-all disabled:opacity-40 disabled:cursor-not-allowed">
+            🔍 Reconocer número
+          </button>
+          <button onclick="clearCanvas()"
+            class="bg-white hover:bg-gray-50 active:scale-95 border border-gray-200 text-gray-600 font-medium py-3 px-5 rounded-xl transition-all">
+            🗑️ Borrar
+          </button>
+          <button onclick="nextExercise()"
+            class="bg-white hover:bg-gray-50 active:scale-95 border border-gray-200 text-gray-600 font-medium py-3 px-5 rounded-xl transition-all">
+            ⏭️ Siguiente
+          </button>
+        </div>
+      </div>
+
+      <!-- RIGHT: Results + Progress -->
+      <div class="space-y-4">
+
+        <!-- Result card -->
+        <div class="bg-white rounded-2xl border border-gray-200 p-5">
+          <p class="text-xs font-medium text-gray-400 uppercase tracking-wider mb-4">Resultado IA</p>
+
+          <div id="result-idle" class="flex flex-col items-center gap-2 py-6 text-gray-300">
+            <div class="text-5xl">🤖</div>
+            <p class="text-sm text-center">Dibuja y presiona reconocer</p>
+          </div>
+
+          <div id="result-show" class="hidden slide-in">
+            <div class="flex items-center justify-between mb-4">
+              <div>
+                <div id="pred-number" class="text-6xl font-bold text-gray-800">—</div>
+                <div class="text-xs text-gray-400 mt-1">número reconocido</div>
+              </div>
+              <div id="pred-badge" class="text-right">
+                <div id="pred-pct" class="text-2xl font-bold text-emerald-500">—</div>
+                <div class="text-xs text-gray-400">confianza</div>
+              </div>
+            </div>
+            <div id="bar-list" class="space-y-2"></div>
+          </div>
+        </div>
+
+        <!-- Feedback -->
+        <div id="fb-ok" class="hidden bg-emerald-50 border border-emerald-200 rounded-xl p-4 slide-in">
+          <div class="flex items-center gap-3">
+            <div class="text-2xl">🎉</div>
+            <div>
+              <p class="font-semibold text-emerald-700">¡Correcto!</p>
+              <p class="text-sm text-emerald-600">Excelente trazo.</p>
+            </div>
+          </div>
+        </div>
+        <div id="fb-err" class="hidden bg-red-50 border border red-200 rounded-xl p-4 slide-in">
+          <div class="flex items-center gap-3">
+            <div class="text-2xl">💪</div>
+            <div>
+              <p class="font-semibold text-red-700">¡Casi!</p>
+              <p id="fb-err-text" class="text-sm text-red-600">Inténtalo de nuevo.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Score -->
+        <div class="bg-white rounded-2xl border border-gray-200 p-5">
+          <p class="text-xs font-medium text-gray-400 uppercase tracking-wider mb-3">Mi progreso</p>
+          <div class="grid grid-cols-3 gap-2 mb-4">
+            <div class="bg-gray-50 rounded-xl p-3 text-center">
+              <div id="sc-correct" class="text-2xl font-bold text-emerald-600">0</div>
+              <div class="text-xs text-gray-400">Correctos</div>
+            </div>
+            <div class="bg-gray-50 rounded-xl p-3 text-center">
+              <div id="sc-total" class="text-2xl font-bold text-gray-700">0</div>
+              <div class="text-xs text-gray-400">Intentos</div>
+            </div>
+            <div class="bg-gray-50 rounded-xl p-3 text-center">
+              <div id="sc-pct" class="text-2xl font-bold text-blue-500">—</div>
+              <div class="text-xs text-gray-400">Precisión</div>
+            </div>
+          </div>
+          <p class="text-xs font-medium text-gray-400 uppercase tracking-wider mb-2">Historial</p>
+          <div id="history-row" class="flex flex-wrap gap-1.5">
+            <span class="text-xs text-gray-300">Aún no hay intentos</span>
+          </div>
+        </div>
+
+        <!-- About model -->
+        <div class="bg-blue-50 border border-blue-100 rounded-xl p-4">
+          <p class="text-xs font-semibold text-blue-600 mb-1">🧠 Red neuronal CNN</p>
+          <p class="text-xs text-blue-500">Entrenada con datos tipo MNIST · 421K parámetros · 8 épocas · ~99% precisión</p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+<script>
+const WORDS = ['cero','uno','dos','tres','cuatro','cinco','seis','siete','ocho','nueve'];
+let model = null;
+let target = 3;
+let drawing = false;
+let hasStrokes = false;
+let correct = 0, total = 0;
+let history = [];
+
+async function loadModel() {
+  try {
+    console.log('Cargando modelo ONNX...');
+    model = await ort.InferenceSession.create('model/klik.onnx');
+    console.log('Modelo cargado. Inputs:', model.inputNames, 'Outputs:', model.outputNames);
+    document.getElementById('model-status').innerHTML =
+      '<div class="w-2 h-2 bg-emerald-400 rounded-full"></div><span class="text-emerald-600">Red neuronal lista</span>';
+    document.getElementById('model-status').classList.remove('pulse','text-amber-600');
+    document.getElementById('model-status').classList.add('text-emerald-600');
+  } catch(e) {
+    console.error('Error cargando modelo:', e.message);
+    document.getElementById('model-status').innerHTML =
+      '<div class="w-2 h-2 bg-blue-400 rounded-full"></div><span class="text-blue-600">Modo demo</span>';
+    document.getElementById('model-status').classList.remove('pulse');
+  }
+}
+loadModel();
+
+const canvas = document.getElementById('draw-canvas');
+const ctx = canvas.getContext('2d');
+const container = document.getElementById('canvas-container');
+
+function resizeCanvas() {
+  const w = container.clientWidth;
+  canvas.width = w;
+  canvas.height = 240;
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = '#1f2937';
+  ctx.lineWidth = 16;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+}
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+function getPos(e) {
+  const r = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / r.width;
+  const scaleY = canvas.height / r.height;
+  if (e.touches) return {
+    x: (e.touches[0].clientX - r.left) * scaleX,
+    y: (e.touches[0].clientY - r.top) * scaleY
+  };
+  return { x: (e.clientX - r.left) * scaleX, y: (e.clientY - r.top) * scaleY };
+}
+
+canvas.addEventListener('mousedown', e => {
+  drawing = true;
+  const p = getPos(e);
+  ctx.beginPath(); ctx.moveTo(p.x, p.y);
+  hideHint();
+});
+canvas.addEventListener('mousemove', e => {
+  if (!drawing) return;
+  const p = getPos(e);
+  ctx.lineTo(p.x, p.y); ctx.stroke();
+  hasStrokes = true;
+});
+canvas.addEventListener('mouseup', () => drawing = false);
+canvas.addEventListener('mouseleave', () => drawing = false);
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault(); drawing = true;
+  const p = getPos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); hideHint();
+}, { passive: false });
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault(); if (!drawing) return;
+  const p = getPos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); hasStrokes = true;
+}, { passive: false });
+canvas.addEventListener('touchend', () => drawing = false);
+
+function hideHint() { document.getElementById('canvas-hint').style.display = 'none'; }
+
+function clearCanvas() {
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  hasStrokes = false;
+  document.getElementById('canvas-hint').style.display = '';
+  document.getElementById('result-idle').classList.remove('hidden');
+  document.getElementById('result-show').classList.add('hidden');
+  document.getElementById('fb-ok').classList.add('hidden');
+  document.getElementById('fb-err').classList.add('hidden');
+}
+
+function nextExercise() {
+  target = Math.floor(Math.random() * 10);
+  document.getElementById('target-display').textContent = target;
+  document.getElementById('target-word').textContent = WORDS[target];
+  clearCanvas();
+}
+
+function preprocessCanvas() {
+  const srcData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  
+  // 1. Encontrar bounding box del trazo oscuro
+  let minX = canvas.width, minY = canvas.height, maxX = 0, maxY = 0;
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const i = (y * canvas.width + x) * 4;
+      const brightness = (srcData.data[i] + srcData.data[i+1] + srcData.data[i+2]) / 3;
+      if (brightness < 128) {
+        minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+      }
+    }
+  }
+
+  // 2. Padding
+  const pad = 30;
+  minX = Math.max(0, minX - pad);
+  minY = Math.max(0, minY - pad);
+  maxX = Math.min(canvas.width - 1, maxX + pad);
+  maxY = Math.min(canvas.height - 1, maxY + pad);
+
+  const w = maxX - minX;
+  const h = maxY - minY;
+
+  // 3. Crear canvas 28x28 con fondo negro, trazo blanco centrado
+  const offscreen = document.createElement('canvas');
+  offscreen.width = 28; offscreen.height = 28;
+  const octx = offscreen.getContext('2d');
+  octx.fillStyle = 'black';
+  octx.fillRect(0, 0, 28, 28);
+
+  // Rellenar manualmente píxel por píxel con el recorte
+  const dstData = octx.createImageData(28, 28);
+  for (let y = 0; y < 28; y++) {
+    for (let x = 0; x < 28; x++) {
+      const sx = Math.floor(minX + (x / 28) * w);
+      const sy = Math.floor(minY + (y / 28) * h);
+      const si = (sy * canvas.width + sx) * 4;
+      const di = (y * 28 + x) * 4;
+      const brightness = (srcData.data[si] + srcData.data[si+1] + srcData.data[si+2]) / 3;
+      const val = 255 - brightness; // invertir
+      dstData.data[di] = val;
+      dstData.data[di+1] = val;
+      dstData.data[di+2] = val;
+      dstData.data[di+3] = 255;
+    }
+  }
+  octx.putImageData(dstData, 0, 0);
+
+  const result = new Float32Array(784);
+  for (let i = 0; i < 784; i++) {
+    result[i] = dstData.data[i * 4] / 255.0;
+  }
+
+  // Debug
+  const debug = document.getElementById('debug-canvas');
+  if (debug) {
+    const tmp = document.createElement('canvas');
+    tmp.width = 28; tmp.height = 28;
+    tmp.getContext('2d').putImageData(dstData, 0, 0);
+    const dctx = debug.getContext('2d');
+    dctx.imageSmoothingEnabled = false;
+    dctx.drawImage(tmp, 0, 0, 112, 112);
+  }
+
+  console.log(`BBox: (${minX},${minY})→(${maxX},${maxY}) | Min:${Math.min(...result).toFixed(2)} Max:${Math.max(...result).toFixed(2)}`);
+  return result;
+}
+
+async function recognize() {
+  if (!hasStrokes) {
+    document.getElementById('fb-err').classList.remove('hidden');
+    document.getElementById('fb-err-text').textContent = 'Primero dibuja un número en el área.';
+    return;
+  }
+
+  let probs;
+  if (model) {
+    const data = preprocessCanvas();
+    console.log('Primeros 10 valores:', Array.from(data.slice(0, 10)));
+    console.log('Input name:', model.inputNames[0]);
+    const inputTensor = new ort.Tensor('float32', data, [1, 28, 28, 1]);
+    const feeds = { [model.inputNames[0]]: inputTensor };
+    const results = await model.run(feeds);
+    probs = Array.from(results[model.outputNames[0]].data);
+    console.log('Probabilidades:', probs.map((p,i) => `${i}:${(p*100).toFixed(1)}%`).join(' | '));
+  } else {
+    probs = Array.from({length:10}, () => Math.random());
+    const s = probs.reduce((a,b) => a+b, 0);
+    probs = probs.map(v => v/s);
+  }
+
+  const pred = probs.indexOf(Math.max(...probs));
+  showResult(pred, probs);
+}
+
+function showResult(pred, probs) {
+  document.getElementById('result-idle').classList.add('hidden');
+  const rs = document.getElementById('result-show');
+  rs.classList.remove('hidden');
+
+  document.getElementById('pred-number').textContent = pred;
+  const pct = Math.round(probs[pred] * 100);
+  document.getElementById('pred-pct').textContent = pct + '%';
+
+  const sorted = probs.map((p,i) => ({i,p})).sort((a,b) => b.p - a.p).slice(0,5);
+  const bl = document.getElementById('bar-list');
+  bl.innerHTML = sorted.map(({i,p}) => {
+    const pctBar = Math.round(p * 100);
+    const isTop = i === pred;
+    return `<div class="flex items-center gap-2 text-xs">
+      <span class="w-4 text-right font-medium ${isTop ? 'text-emerald-600' : 'text-gray-400'}">${i}</span>
+      <div class="flex-1 bg-gray-100 rounded-full h-2 overflow-hidden">
+        <div class="bar-fill h-full rounded-full ${isTop ? 'bg-emerald-400' : 'bg-gray-300'}" style="width:${pctBar}%"></div>
+      </div>
+      <span class="w-8 text-gray-400">${pctBar}%</span>
+    </div>`;
+  }).join('');
+
+  const isCorrect = pred === target;
+  total++;
+  if (isCorrect) correct++;
+  history.push(isCorrect);
+
+  document.getElementById('fb-ok').classList.toggle('hidden', !isCorrect);
+  document.getElementById('fb-err').classList.toggle('hidden', isCorrect);
+  if (!isCorrect) document.getElementById('fb-err-text').textContent =
+    `Detecté el ${pred}, pero buscamos el ${target}. ¡Inténtalo de nuevo!`;
+
+  document.getElementById('sc-correct').textContent = correct;
+  document.getElementById('sc-total').textContent = total;
+  document.getElementById('sc-pct').textContent = total ? Math.round(correct/total*100)+'%' : '—';
+
+  const hr = document.getElementById('history-row');
+  hr.innerHTML = history.slice(-15).map(ok =>
+    `<div class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${ok ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-500'}">${ok ? '✓' : '✗'}</div>`
+  ).join('');
+}
+</script>
+
+</body>
+</html>
